@@ -1,0 +1,138 @@
+# docker-compose.prod.yml
+# Production Docker Compose configuration for ScaleLens.
+#
+# Key differences from docker-compose.yml (dev):
+#   - Uses Dockerfile.prod (multi-stage, non-root, 4 uvicorn workers)
+#   - Frontend served by Nginx (not Vite dev server)
+#   - Nginx reverse proxy sits in front of all traffic
+#   - No bind-mounts of source code (immutable images)
+#   - All secrets come from environment variables / .env
+#   - restart: always (survives host reboots)
+#
+# Usage:
+#   cp .env.example .env       # fill in production values
+#   docker compose -f docker-compose.prod.yml up -d --build
+
+services:
+  mongo:
+    image: mongo:7
+    restart: always
+    environment:
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-scalelens}
+    volumes:
+      - mongo_data:/data/db
+    # Don't expose MongoDB port externally in production.
+    expose: ["27017"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: >
+      redis-server
+      --save 60 1
+      --loglevel warning
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --requirepass ${REDIS_PASSWORD:-changeme}
+    expose: ["6379"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-changeme}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.prod
+    restart: always
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Don't expose backend port externally — all traffic goes through Nginx.
+    expose: ["8000"]
+    environment:
+      MONGO_URI:             ${MONGO_URI:-mongodb://mongo:27017}
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-scalelens}
+      REDIS_URL:             redis://:${REDIS_PASSWORD:-changeme}@redis:6379
+      CORS_ORIGINS:          ${CORS_ORIGINS:-https://yourdomain.com}
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    restart: always
+    expose: ["80"]
+    depends_on:
+      - backend
+
+  # Nginx is the only container that exposes a public port.
+  nginx:
+    build: ./nginx
+    restart: always
+    depends_on:
+      - backend
+      - frontend
+    ports:
+      - "${NGINX_HTTP_PORT:-80}:80"
+      # Uncomment for TLS termination:
+      # - "${NGINX_HTTPS_PORT:-443}:443"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    restart: always
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=30d"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    expose: ["9090"]
+    depends_on:
+      - backend
+
+  grafana:
+    image: grafana/grafana-oss:10.4.2
+    restart: always
+    environment:
+      GF_SECURITY_ADMIN_USER:     ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-changeme}
+      GF_AUTH_ANONYMOUS_ENABLED:  "false"
+      GF_SERVER_HTTP_PORT:        "3000"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    expose: ["3000"]
+    depends_on:
+      - prometheus
+
+volumes:
+  mongo_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:

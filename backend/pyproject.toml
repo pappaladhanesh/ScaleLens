@@ -1,0 +1,39 @@
+# pyproject.toml — pytest, coverage, and tool configuration for ScaleLens backend.
+#
+# Why pyproject.toml over pytest.ini / setup.cfg:
+#   Single file for all tool config, PEP 517/518 standard, works with all
+#   modern Python tooling (ruff, mypy, pytest, coverage) without extra files.
+
+[tool.pytest.ini_options]
+# asyncio_mode = "auto" makes every async test function automatically
+# use pytest-asyncio without needing @pytest.mark.asyncio on each one.
+asyncio_mode    = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths       = ["tests"]
+python_files    = ["test_*.py"]
+python_classes  = ["Test*"]
+python_functions= ["test_*"]
+# Show slowest 10 tests — useful for catching accidental synchronous blocking.
+addopts         = "-v --tb=short --durations=10"
+
+[tool.coverage.run]
+source   = ["app"]
+omit     = [
+    "app/core/capacity.py",     # pure math, tested indirectly
+    "app/core/optimization.py", # pure math, tested indirectly
+    "*/venv/*",
+    "*/__pycache__/*",
+]
+branch = true   # measure branch coverage, not just line coverage
+
+[tool.coverage.report]
+show_missing  = true
+skip_covered  = false
+# Fail if overall coverage drops below this threshold.
+fail_under    = 60
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]

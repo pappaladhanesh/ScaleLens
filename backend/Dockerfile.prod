@@ -1,0 +1,65 @@
+# backend/Dockerfile.prod
+# Production-grade multi-stage backend image.
+#
+# Stage 1 (builder): installs all Python dependencies including build tools.
+# Stage 2 (runtime): copies only the site-packages and app code; no build
+# tools, no pip, no caches — minimises image size and attack surface.
+#
+# Why python:3.11-slim (not alpine):
+#   Alpine uses musl libc; many C extensions (e.g., hiredis, pymongo) are
+#   compiled against glibc and fail or produce wheels with subtle bugs on
+#   musl. Slim gives a small image (~50 MB) without the compatibility risk.
+
+# ── Stage 1: dependency builder ───────────────────────────────────────────────
+FROM python:3.11-slim AS builder
+
+WORKDIR /build
+
+# Install only the OS packages needed to compile Python C extensions.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements first (better layer caching — this layer is only
+# invalidated when requirements.txt changes, not on every code change).
+COPY requirements.txt .
+
+RUN pip install --upgrade pip \
+ && pip install --prefix=/install --no-cache-dir -r requirements.txt
+
+# ── Stage 2: runtime image ────────────────────────────────────────────────────
+FROM python:3.11-slim AS runtime
+
+# Security: run as a non-root user.
+# Why non-root: if the app is compromised, the attacker has limited access
+# to the container filesystem and cannot bind privileged ports.
+RUN groupadd -r scalelens && useradd -r -g scalelens scalelens
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    # Tell Python to look in /install for packages installed in builder.
+    PYTHONPATH=/install/lib/python3.11/site-packages
+
+# Copy compiled packages from builder (no pip, no gcc in runtime image).
+COPY --from=builder /install /install
+
+# Copy application source.
+COPY --chown=scalelens:scalelens app/ app/
+
+USER scalelens
+
+EXPOSE 8000
+
+# Production: 4 workers (tune to 2× CPU count in real deployments).
+# --proxy-headers: trust X-Forwarded-For from Nginx.
+# --forwarded-allow-ips='*': accept forwarded headers from any upstream proxy
+#   (safe when Nginx is the only entry point; restrict in multi-hop setups).
+CMD ["python", "-m", "uvicorn", "app.main:app",
+     "--host", "0.0.0.0",
+     "--port", "8000",
+     "--workers", "4",
+     "--proxy-headers",
+     "--forwarded-allow-ips=*",
+     "--log-level", "warning"]

@@ -1,0 +1,75 @@
+# ScaleLens CI pipeline.
+# Stages run on every push and on merge requests (see workflow rules).
+stages:
+  - frontend
+  - backend
+  - docker
+
+workflow:
+  rules:
+    # Run for merge requests...
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # ...and for pushes to the default branch / feature branches.
+    - if: '$CI_COMMIT_BRANCH'
+
+# ---------------------------------------------------------------------------
+# Frontend: install -> lint -> production build (build errors fail the job).
+# ---------------------------------------------------------------------------
+frontend:build:
+  stage: frontend
+  image: node:20-alpine
+  cache:
+    key:
+      files:
+        - frontend/package.json
+    paths:
+      - frontend/node_modules/
+  before_script:
+    - cd frontend
+    - npm install
+  script:
+    - npm run lint
+    - npm run build
+  artifacts:
+    paths:
+      - frontend/dist/
+    expire_in: 1 week
+
+# ---------------------------------------------------------------------------
+# Backend: install -> lint -> validate app startup, imports & route registration.
+# ---------------------------------------------------------------------------
+backend:test:
+  stage: backend
+  image: python:3.11-slim
+  cache:
+    key:
+      files:
+        - backend/requirements.txt
+    paths:
+      - .cache/pip
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    # Point the app at a dummy URI; startup must not require a live Mongo.
+    MONGO_URI: "mongodb://localhost:27017"
+  before_script:
+    - cd backend
+    - pip install -r requirements.txt
+    - pip install ruff
+  script:
+    # Lint.
+    - ruff check app
+    # Validate imports + that the FastAPI app builds and registers routes.
+    - python ci/validate_app.py
+
+# ---------------------------------------------------------------------------
+# Docker: validate the compose configuration and verify container definitions.
+# Parses the compose file with PyYAML (no Docker daemon / privileged runner
+# required) and asserts the expected services, builds and ports are present.
+# ---------------------------------------------------------------------------
+docker:validate:
+  stage: docker
+  image: python:3.11-slim
+  before_script:
+    - pip install pyyaml
+  script:
+    - python ci/validate_compose.py

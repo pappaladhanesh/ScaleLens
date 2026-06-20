@@ -1,0 +1,15 @@
+# Grafana dashboard provisioning.
+# Points Grafana at the local dashboards directory.
+
+apiVersion: 1
+
+providers:
+  - name: ScaleLens
+    orgId: 1
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

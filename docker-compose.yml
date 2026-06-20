@@ -1,0 +1,169 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-scalelens}
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis cache ─────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: >
+      redis-server
+      --save 60 1
+      --loglevel warning
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Prometheus ──────────────────────────────────────────────────────────────
+  # Why prom/prometheus:v2.51.0 (pinned):
+  #   Pinning prevents silent breakage from upstream changes.
+  #   Always pin infra images in production.
+  #
+  # Why read-only mount for prometheus.yml:
+  #   Prevents accidental overwrite of the scrape config by the process.
+  #
+  # Why --web.enable-lifecycle:
+  #   Allows POST /-/reload to hot-reload the scrape config without restart.
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+      - "--web.console.libraries=/usr/share/prometheus/console_libraries"
+      - "--web.console.templates=/usr/share/prometheus/consoles"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Grafana ─────────────────────────────────────────────────────────────────
+  # Why GF_AUTH_ANONYMOUS_ENABLED=true for development:
+  #   Removes the login gate in local dev so you can open the dashboard
+  #   immediately. Disable this (or set GF_SECURITY_ADMIN_PASSWORD) in staging/prod.
+  #
+  # Why volume-mount dashboards/:
+  #   Grafana provisioning auto-loads dashboards from this directory.
+  #   Combined with the provisioning YAML, the dashboard appears immediately
+  #   on first boot without any manual import.
+  grafana:
+    image: grafana/grafana-oss:10.4.2
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED:    "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE:   "Admin"
+      GF_AUTH_DISABLE_LOGIN_FORM:   "true"
+      GF_FEATURE_TOGGLES_ENABLE:    "publicDashboards"
+      GF_SERVER_HTTP_PORT:          "3000"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      MONGO_URI:             ${MONGO_URI:-mongodb://mongo:27017}
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-scalelens}
+      REDIS_URL:             ${REDIS_URL:-redis://redis:6379}
+      CORS_ORIGINS:          ${CORS_ORIGINS:-http://localhost:5173}
+    ports:
+      - "${BACKEND_PORT:-8001}:8000"
+    volumes:
+      - ./backend:/app
+      - reports_data:/app/data/reports
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8001/api}
+    ports:
+      - "${FRONTEND_PORT:-5174}:5173"
+
+  # ── Locust load tester ──────────────────────────────────────────────────────
+  # Why a custom Dockerfile (not locustio/locust):
+  #   The official image lacks the `requests` library needed for the
+  #   on_test_stop event hook that writes results to the backend.
+  #
+  # Web UI mode (default, interactive):
+  #   Open http://localhost:8089 → set users → Start swarming.
+  #
+  # Headless mode (CI):
+  #   docker compose run --rm locust \
+  #     locust --headless --users 1000 --spawn-rate 50 --run-time 120s
+  #
+  # Reports are written to ./locust/reports/ on the host so they survive
+  # container removal and can be committed to version control.
+  locust:
+    build: ./locust
+    restart: "no"
+    depends_on:
+      - backend
+    environment:
+      # TARGET host inside Docker network
+      LOCUST_HOST: ${LOCUST_HOST:-http://backend:8000}
+    volumes:
+      # Bind-mount the reports directory so generated reports appear on host.
+      - ./locust/reports:/locust/reports
+    ports:
+      - "${LOCUST_PORT:-8089}:8089"
+    # Override with --users / --spawn-rate / --run-time to run headlessly.
+    command: >
+      locust
+      --config /locust/locust.conf
+      --host http://backend:8000
+
+volumes:
+  mongo_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+  reports_data:

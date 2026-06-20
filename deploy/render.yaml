@@ -1,0 +1,77 @@
+# deploy/render.yaml
+# Render Blueprint — declarative deployment config for ScaleLens.
+# Docs: https://render.com/docs/blueprint-spec
+#
+# Deploy with:
+#   1. Push this file to your GitHub repo.
+#   2. In Render Dashboard → New → Blueprint → connect repo.
+#   Render reads this file and provisions all services automatically.
+
+services:
+  # ── FastAPI Backend ─────────────────────────────────────────────────────────
+  - type: web
+    name: scalelens-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile.prod
+    dockerContext: ./backend
+    plan: starter          # upgrade to standard for production traffic
+    region: oregon
+    branch: main
+    healthCheckPath: /api/health
+
+    envVars:
+      - key: MONGO_URI
+        fromService:
+          type: pserv
+          name: scalelens-mongo
+          property: connectionString
+      - key: MONGO_INITDB_DATABASE
+        value: scalelens
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: scalelens-redis
+          property: connectionString
+      - key: CORS_ORIGINS
+        fromService:
+          type: web
+          name: scalelens-frontend
+          property: host
+
+  # ── React Frontend ──────────────────────────────────────────────────────────
+  - type: web
+    name: scalelens-frontend
+    runtime: docker
+    dockerfilePath: ./frontend/Dockerfile.prod
+    dockerContext: ./frontend
+    plan: starter
+    region: oregon
+    branch: main
+
+    buildArgs:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: scalelens-backend
+          property: host
+          transform: "https://{value}/api"
+
+  # ── MongoDB (private service) ───────────────────────────────────────────────
+  - type: pserv
+    name: scalelens-mongo
+    runtime: docker
+    dockerCommand: mongod --dbpath /data/db --bind_ip_all
+    plan: starter
+    region: oregon
+    disk:
+      name: mongo-data
+      mountPath: /data/db
+      sizeGB: 10
+
+  # ── Redis ───────────────────────────────────────────────────────────────────
+  - type: redis
+    name: scalelens-redis
+    plan: starter
+    region: oregon
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []        # private — no public access

@@ -1,0 +1,47 @@
+# frontend/Dockerfile.prod
+# Production multi-stage frontend image.
+#
+# Stage 1 (builder): installs Node deps and runs `vite build`.
+# Stage 2 (runtime): copies only the compiled dist/ into a minimal
+#   nginx:alpine image. No Node, no npm, no source code in production.
+#
+# Why nginx:alpine for serving React:
+#   Static files should NEVER be served by the Node dev server in production.
+#   Nginx is ~5× faster for static file serving, handles gzip natively,
+#   and the alpine variant is only ~25 MB.
+
+# ── Stage 1: Node builder ─────────────────────────────────────────────────────
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Copy manifests first for better layer caching.
+COPY package*.json ./
+RUN npm ci --silent
+
+COPY . .
+
+# VITE_API_BASE_URL is injected at build time as a build arg.
+# In production, point this at the public Nginx URL, not localhost.
+ARG VITE_API_BASE_URL=http://localhost:8000/api
+ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
+
+RUN npm run build
+
+# ── Stage 2: Nginx static server ──────────────────────────────────────────────
+FROM nginx:1.27-alpine AS runtime
+
+# Remove default Nginx config — we mount our own.
+RUN rm /etc/nginx/conf.d/default.conf
+
+# Copy compiled React app.
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+# Copy the frontend-specific Nginx config.
+# (The full reverse-proxy config lives in nginx/nginx.conf;
+#  this is the per-server block for the React SPA.)
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]

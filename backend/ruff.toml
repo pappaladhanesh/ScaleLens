@@ -1,0 +1,12 @@
+# Ruff lint configuration for the ScaleLens backend.
+line-length = 100
+target-version = "py311"
+
+[lint]
+# pycodestyle errors/warnings, pyflakes, isort, bugbear, pyupgrade.
+select = ["E", "W", "F", "I", "B", "UP"]
+ignore = ["B008"]
+
+[lint.per-file-ignores]
+"ci/*" = ["E402"]  # import-after-docstring pattern in validation script
+"app/services/report_service.py" = ["E501"]

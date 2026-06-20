@@ -1,0 +1,34 @@
+# prometheus.yml
+# Prometheus scrape configuration for ScaleLens.
+#
+# Why scrape_interval 15s:
+#   The default (1m) is too coarse for latency/error-rate dashboards.
+#   15s gives sub-minute resolution without significantly increasing
+#   storage or CPU. For production at scale, use 30s.
+#
+# Why rule_files empty:
+#   Alerting rules are a separate concern (alertmanager). This config
+#   focuses on scraping only.
+
+global:
+  scrape_interval:     15s
+  evaluation_interval: 15s
+  scrape_timeout:      10s
+
+  # Labels attached to every time-series from this Prometheus instance.
+  external_labels:
+    environment: "development"
+    project:     "scalelens"
+
+scrape_configs:
+  # ScaleLens backend — the primary target.
+  - job_name: "scalelens-backend"
+    static_configs:
+      - targets: ["backend:8000"]
+    metrics_path: /metrics
+    # No auth needed for /metrics (network-layer restricted in production).
+
+  # Prometheus self-monitoring — useful for scrape health panels.
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
